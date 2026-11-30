@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { api, Book, BookPage, BorrowRecord, Session } from "@/lib/api";
+import { api, Book, BookPage, BorrowRecord, PopularBook, Session } from "@/lib/api";
 
 type View = "dashboard" | "books" | "loans";
 type LoanFilter = "ALL" | BorrowRecord["status"];
@@ -53,6 +53,9 @@ export default function Home() {
   const ready = useSyncExternalStore(subscribeToHydration, getClientHydrationSnapshot, getServerHydrationSnapshot);
   const [view, setView] = useState<View>(() => readStoredSession()?.roles.includes("ROLE_ADMIN") ? "dashboard" : "books");
   const [books, setBooks] = useState<BookPage | null>(null);
+  const [popularBooks, setPopularBooks] = useState<PopularBook[] | null>(null);
+  const [popularLoading, setPopularLoading] = useState(false);
+  const [popularError, setPopularError] = useState("");
   const [totalBooks, setTotalBooks] = useState<number | null>(null);
   const [loans, setLoans] = useState<BorrowRecord[]>([]);
   const [keyword, setKeyword] = useState("");
@@ -107,6 +110,13 @@ export default function Home() {
     } finally { setBusy(false); }
   }, []);
 
+  const loadPopularBooks = useCallback(async (token: string) => {
+    setPopularLoading(true); setPopularError("");
+    try { setPopularBooks(await api<PopularBook[]>("/api/books/popular", token)); }
+    catch (cause) { setPopularError(cause instanceof Error ? cause.message : "暂时无法读取热门图书"); }
+    finally { setPopularLoading(false); }
+  }, []);
+
   const loadDashboard = useCallback(async (token: string) => {
     setBusy(true); setError("");
     try {
@@ -129,11 +139,14 @@ export default function Home() {
     queueMicrotask(() => {
       if (cancelled) return;
       if (view === "dashboard" && isAdmin) void loadDashboard(session.accessToken);
-      else if (view === "books") void loadBooks(session.accessToken, page, keyword);
+      else if (view === "books") {
+        void loadBooks(session.accessToken, page, keyword);
+        void loadPopularBooks(session.accessToken);
+      }
       else if (view === "loans") void loadLoans(session.accessToken);
     });
     return () => { cancelled = true; };
-  }, [session, view, page, keyword, isAdmin, loadBooks, loadLoans, loadDashboard]);
+  }, [session, view, page, keyword, isAdmin, loadBooks, loadLoans, loadDashboard, loadPopularBooks]);
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(""); setLoginMessage("");
@@ -172,6 +185,7 @@ export default function Home() {
       await api<Book>(target, session.accessToken, { method: editing === "new" ? "POST" : "PUT", body: JSON.stringify({ ...draft, price: Number(draft.price), availableCopies: Number(draft.availableCopies) }) });
       setEditing(null); setMessage(editing === "new" ? "书籍已加入馆藏。" : "书目信息已保存。");
       await loadBooks(session.accessToken, page, keyword);
+      await loadPopularBooks(session.accessToken);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "保存失败，请检查填写内容"); }
     finally { setBusy(false); }
   }
@@ -179,7 +193,7 @@ export default function Home() {
   async function deleteBook(book: Book) {
     if (!session || !window.confirm(`确定删除《${book.title}》吗？`)) return;
     setBusy(true); setError("");
-    try { await api<void>(`/api/books/${book.id}`, session.accessToken, { method: "DELETE" }); setMessage("书籍已删除。"); await loadBooks(session.accessToken, page, keyword); }
+    try { await api<void>(`/api/books/${book.id}`, session.accessToken, { method: "DELETE" }); setMessage("书籍已删除。"); await loadBooks(session.accessToken, page, keyword); await loadPopularBooks(session.accessToken); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "删除失败"); }
     finally { setBusy(false); }
   }
@@ -187,7 +201,7 @@ export default function Home() {
   async function borrowBook(book: Book) {
     if (!session || book.availableCopies < 1) return;
     setBusy(true); setError(""); setMessage("");
-    try { await api<BorrowRecord>("/api/borrow-records", session.accessToken, { method: "POST", body: JSON.stringify({ bookId: book.id }) }); setMessage(`《${book.title}》已加入你的借阅记录。`); await loadBooks(session.accessToken, page, keyword); }
+    try { await api<BorrowRecord>("/api/borrow-records", session.accessToken, { method: "POST", body: JSON.stringify({ bookId: book.id }) }); setMessage(`《${book.title}》已加入你的借阅记录。`); await loadBooks(session.accessToken, page, keyword); await loadPopularBooks(session.accessToken); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "借阅失败，请稍后再试"); }
     finally { setBusy(false); }
   }
@@ -250,6 +264,19 @@ export default function Home() {
           </section>
         </section>}
         {view === "books" && <>
+          <section className="popular-section" aria-labelledby="popular-heading">
+            <header className="popular-heading">
+              <div><span className="popular-kicker">READERS&apos; PICKS</span><h2 id="popular-heading">热门图书</h2><p>按累计借阅次数排行</p></div>
+              <span className="popular-caption">借阅最多</span>
+            </header>
+            {popularLoading && !popularBooks ? <div className="popular-state">正在整理热门书单…</div> : popularError ? <div className="popular-state">{popularError}</div> : popularBooks?.length ? <div className="popular-grid">
+              {popularBooks.map((book, index) => <article className="popular-card" key={book.id}>
+                <span className={`popular-cover cover-${index % 4}`} aria-hidden="true"><i>{String(index + 1).padStart(2, "0")}</i></span>
+                <div className="popular-book-info"><span className="popular-rank">TOP {String(index + 1).padStart(2, "0")}</span><b title={book.title}>{book.title}</b><small>{book.author}</small><span className="popular-borrows">借阅 {book.borrowCount} 次</span></div>
+                {!isAdmin && <button className="popular-borrow" disabled={busy || book.availableCopies < 1} onClick={() => void borrowBook(book)}>{book.availableCopies > 0 ? "借阅" : "借完"}</button>}
+              </article>)}
+            </div> : !popularLoading ? <div className="popular-state">还没有借阅数据，读者开始借书后这里会出现热门书目。</div> : null}
+          </section>
           <form className="search-row" onSubmit={submitSearch}><label className="search-field"><Icon name="search" size={19}/><input aria-label="搜索书名或作者" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="按书名、作者或 ISBN 查找"/><button type="submit">搜索</button></label><span className="result-count">{books ? `共 ${books.totalElements} 本` : "馆藏目录"}</span></form>
           <div className="book-table"><div className="table-head"><span>书目</span><span>ISBN</span><span>定价</span><span>在架情况</span><span>操作</span></div>
             {busy && !books ? <div className="table-state">正在整理馆藏目录…</div> : books?.content.length ? books.content.map((book, index) => <article className="book-row" key={book.id}><div className="book-title-cell"><span className={`cover cover-${index % 4}`} aria-hidden="true"><i/></span><span><b>{book.title}</b><small>{book.author}</small></span></div><span className="isbn">{book.isbn}</span><span>¥{Number(book.price).toFixed(2)}</span><span><i className={`stock ${book.availableCopies === 0 ? "unavailable" : book.availableCopies <= 1 ? "few" : ""}`}>{book.availableCopies > 0 ? `${book.availableCopies} 册在架` : "暂时借完"}</i></span><span className="row-actions">{isAdmin ? <><button onClick={() => openForm(book)}>编辑</button><button className="quiet-action" onClick={() => void deleteBook(book)}>删除</button></> : <button disabled={busy || book.availableCopies < 1} onClick={() => void borrowBook(book)}>{book.availableCopies > 0 ? "借阅" : "已借完"}</button>}</span></article>) : !busy && !error ? <div className="empty-state"><h2>{keyword ? "没有找到相关书目" : "馆藏还没有书"}</h2><p>{keyword ? "试试换一个书名或作者。" : "添加书目后，就可以在这里开始管理馆藏。"}</p></div> : null}

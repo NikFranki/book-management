@@ -266,7 +266,7 @@ export default function Home() {
         {view === "books" && <>
           <section className="popular-section" aria-labelledby="popular-heading">
             <header className="popular-heading">
-              <div><span className="popular-kicker">READERS' PICKS</span><h2 id="popular-heading">热门图书</h2><p>按累计借阅次数排行</p></div>
+              <div><span className="popular-kicker">READERS&apos; PICKS</span><h2 id="popular-heading">热门图书</h2><p>按累计借阅次数排行</p></div>
               <span className="popular-caption">借阅最多</span>
             </header>
             {popularLoading && !popularBooks ? <div className="popular-state">正在整理热门书单…</div> : popularError ? <div className="popular-state">{popularError}</div> : popularBooks?.length ? <div className="popular-grid">

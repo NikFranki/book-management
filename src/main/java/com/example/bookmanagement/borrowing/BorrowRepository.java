@@ -50,6 +50,9 @@ public interface BorrowRepository {
     @Update("UPDATE borrow_records SET due_at=#{dueAt}, returned_at=#{returnedAt} WHERE id=#{id}")
     int update(BorrowRecord record);
 
+    @Update("UPDATE borrow_records SET returned_at = #{returnedAt} WHERE id = #{id} AND returned_at IS NULL")
+    int markReturnedIfActive(@Param("id") Long id, @Param("returnedAt") java.time.Instant returnedAt);
+
     @Select("SELECT COUNT(*) FROM borrow_records")
     long count();
 

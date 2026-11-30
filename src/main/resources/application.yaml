@@ -1,10 +1,20 @@
 spring:
+  config:
+    import: optional:file:./application-local.yaml
   application:
     name: book-management
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:h2:file:./data/bookdb;DB_CLOSE_ON_EXIT=FALSE}
-    username: ${SPRING_DATASOURCE_USERNAME:sa}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://ep-withered-king-bixqeppi-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&connectTimeout=30&sslResponseTimeout=30000}
+    username: ${SPRING_DATASOURCE_USERNAME:neondb_owner}
     password: ${SPRING_DATASOURCE_PASSWORD:}
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+  cache:
+    type: redis
+    redis:
+      time-to-live: 5m
+      cache-null-values: false
   sql:
     init:
       mode: always

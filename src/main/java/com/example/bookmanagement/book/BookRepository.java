@@ -35,6 +35,12 @@ public interface BookRepository {
     @Update("UPDATE books SET title=#{title}, author=#{author}, isbn=#{isbn}, price=#{price}, available_copies=#{availableCopies} WHERE id=#{id}")
     int update(Book book);
 
+    @Update("UPDATE books SET available_copies = available_copies - 1 WHERE id = #{id} AND available_copies > 0")
+    int decrementAvailableCopiesIfAvailable(@Param("id") Long id);
+
+    @Update("UPDATE books SET available_copies = COALESCE(available_copies, 0) + 1 WHERE id = #{id}")
+    int incrementAvailableCopies(@Param("id") Long id);
+
     @Delete("DELETE FROM books WHERE id = #{id}")
     int deleteById(@Param("id") Long id);
 

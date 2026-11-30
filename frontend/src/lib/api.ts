@@ -15,6 +15,10 @@ export type Book = {
   availableCopies: number;
 };
 
+export type PopularBook = Book & {
+  borrowCount: number;
+};
+
 export type BookPage = {
   content: Book[];
   number: number;

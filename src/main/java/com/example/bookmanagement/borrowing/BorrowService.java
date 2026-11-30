@@ -2,6 +2,7 @@ package com.example.bookmanagement.borrowing;
 
 import com.example.bookmanagement.book.Book;
 import com.example.bookmanagement.book.BookRepository;
+import com.example.bookmanagement.book.PopularBooksCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -21,10 +22,12 @@ public class BorrowService {
 
     private final BorrowRepository borrowRepository;
     private final BookRepository bookRepository;
+    private final PopularBooksCache popularBooksCache;
 
-    public BorrowService(BorrowRepository borrowRepository, BookRepository bookRepository) {
+    public BorrowService(BorrowRepository borrowRepository, BookRepository bookRepository, PopularBooksCache popularBooksCache) {
         this.borrowRepository = borrowRepository;
         this.bookRepository = bookRepository;
+        this.popularBooksCache = popularBooksCache;
     }
 
     @Transactional(readOnly = true)
@@ -52,6 +55,7 @@ public class BorrowService {
         Instant borrowedAt = Instant.now();
         Instant dueAt = borrowedAt.plus(Duration.ofDays(BorrowRecord.BORROW_PERIOD_DAYS));
         BorrowRecord record = borrowRepository.save(new BorrowRecord(book, borrowerName, borrowedAt, dueAt));
+        popularBooksCache.evictAfterCommit();
         log.info("借书成功，bookId={}, borrowRecordId={}", book.getId(), record.getId());
         return BorrowResponse.from(record);
     }
@@ -82,6 +86,7 @@ public class BorrowService {
         }
 
         record.setReturnedAt(returnedAt);
+        popularBooksCache.evictAfterCommit();
         log.info("还书成功，bookId={}, borrowRecordId={}", book.getId(), recordId);
         return BorrowResponse.from(record);
     }

@@ -35,6 +35,11 @@ public class BookController {
         return bookService.search(keyword, page, size).map(BookResponse::from);
     }
 
+    @GetMapping("/popular")
+    public java.util.List<PopularBookResponse> listPopularBooks() {
+        return bookService.findPopular();
+    }
+
     @GetMapping("/{id}")
     public BookResponse getBook(@PathVariable Long id) {
         return BookResponse.from(bookService.findById(id));

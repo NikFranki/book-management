@@ -9,6 +9,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.cache.annotation.Cacheable;
 
 @Service
 public class BookService {
@@ -16,9 +17,11 @@ public class BookService {
     private static final Logger log = LoggerFactory.getLogger(BookService.class);
 
     private final BookRepository bookRepository;
+    private final PopularBooksCache popularBooksCache;
 
-    public BookService(BookRepository bookRepository) {
+    public BookService(BookRepository bookRepository, PopularBooksCache popularBooksCache) {
         this.bookRepository = bookRepository;
+        this.popularBooksCache = popularBooksCache;
     }
 
     @Transactional(readOnly = true)
@@ -44,9 +47,16 @@ public class BookService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "图书不存在"));
     }
 
+    @Transactional(readOnly = true)
+    @Cacheable(cacheNames = PopularBooksCache.CACHE_NAME, key = "'top10'")
+    public java.util.List<PopularBookResponse> findPopular() {
+        return bookRepository.findPopularBooks(10);
+    }
+
     @Transactional
     public Book create(Book book) {
         Book savedBook = bookRepository.save(book);
+        popularBooksCache.evictAfterCommit();
         log.info("新增图书成功，id={}", savedBook.getId());
         return savedBook;
     }
@@ -61,6 +71,7 @@ public class BookService {
         existingBook.setAvailableCopies(updatedBook.getAvailableCopies());
 
         Book savedBook = bookRepository.save(existingBook);
+        popularBooksCache.evictAfterCommit();
         log.info("修改图书成功，id={}", id);
         return savedBook;
     }
@@ -72,6 +83,7 @@ public class BookService {
         }
 
         bookRepository.deleteById(id);
+        popularBooksCache.evictAfterCommit();
         log.info("删除图书成功，id={}", id);
     }
 }

@@ -112,6 +112,12 @@ public class SecurityConfig {
                         .requestMatchers("/api/books", "/api/books/**").hasRole("ADMIN")
                         .requestMatchers("/api/borrow-records", "/api/borrow-records/**")
                         .hasAnyRole("ADMIN", "USER")
+                        .requestMatchers(HttpMethod.GET, "/api/borrow-requests", "/api/notifications")
+                        .hasAnyRole("ADMIN", "USER")
+                        .requestMatchers(HttpMethod.POST, "/api/borrow-requests")
+                        .hasAnyRole("ADMIN", "USER")
+                        .requestMatchers(HttpMethod.POST, "/api/borrow-requests/*/approve", "/api/borrow-requests/*/reject")
+                        .hasRole("ADMIN")
                         .anyRequest().denyAll()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt ->

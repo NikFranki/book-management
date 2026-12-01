@@ -44,6 +44,9 @@ public interface BookRepository {
     @Select("SELECT id, title, author, isbn, price, COALESCE(available_copies, 0) AS available_copies FROM books WHERE id = #{id}")
     Optional<Book> findById(@Param("id") Long id);
 
+    @Select("SELECT id, title, author, isbn, price, COALESCE(available_copies, 0) AS available_copies FROM books WHERE id = #{id} FOR UPDATE")
+    Optional<Book> findByIdForUpdate(@Param("id") Long id);
+
     @Insert("INSERT INTO books (title, author, isbn, price, available_copies) VALUES (#{title}, #{author}, #{isbn}, #{price}, #{availableCopies})")
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(Book book);

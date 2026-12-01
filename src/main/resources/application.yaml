@@ -9,7 +9,9 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD:}
   data:
     redis:
-      url: ${REDIS_URL:redis://localhost:6379}
+      url: ${REDIS_URL:redis://localhost:6380}
+  rabbitmq:
+    addresses: ${RABBITMQ_URL:}
   cache:
     type: redis
     redis:
@@ -27,6 +29,9 @@ logging:
   file:
     name: logs/book-management.log
 app:
+  messaging:
+    rabbitmq:
+      enabled: ${RABBITMQ_ENABLED:false}
   security:
     admin-password: ${BOOK_ADMIN_PASSWORD:admin123}
     user-password: ${BOOK_USER_PASSWORD:user123}

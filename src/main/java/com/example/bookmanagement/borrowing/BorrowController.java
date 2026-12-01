@@ -31,12 +31,6 @@ public class BorrowController {
         return borrowService.findAll(authentication.getName(), isAdmin(authentication));
     }
 
-    @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    public BorrowResponse borrow(@Valid @RequestBody BorrowRequest request, Authentication authentication) {
-        return borrowService.borrow(request, authentication.getName());
-    }
-
     @PostMapping("/{id}/return")
     public BorrowResponse returnBook(@PathVariable Long id, Authentication authentication) {
         return borrowService.returnBook(id, authentication.getName(), isAdmin(authentication));

@@ -38,6 +38,25 @@ export type BorrowRecord = {
   status: "BORROWING" | "OVERDUE" | "RETURNED";
 };
 
+export type BorrowApplication = {
+  id: number;
+  bookId: number;
+  bookTitle: string;
+  borrowerName: string;
+  requestedAt: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  decidedAt: string | null;
+  decidedBy: string | null;
+};
+
+export type AppNotification = {
+  id: number;
+  title: string;
+  message: string;
+  createdAt: string;
+  readAt: string | null;
+};
+
 type ApiError = { message?: string; detail?: string; error?: string };
 
 export async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {

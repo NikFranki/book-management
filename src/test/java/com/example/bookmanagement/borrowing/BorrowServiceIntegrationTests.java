@@ -2,6 +2,8 @@ package com.example.bookmanagement.borrowing;
 
 import com.example.bookmanagement.book.Book;
 import com.example.bookmanagement.book.BookRepository;
+import com.example.bookmanagement.notification.NotificationRepository;
+import com.example.bookmanagement.notification.OutboxRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,17 +38,37 @@ class BorrowServiceIntegrationTests {
     @Autowired
     private BorrowRepository borrowRepository;
 
+    @Autowired
+    private BorrowApplicationRepository borrowApplicationRepository;
+
+    @Autowired
+    private NotificationRepository notificationRepository;
+
+    @Autowired
+    private OutboxRepository outboxRepository;
+
     @BeforeEach
     void clearBorrowingData() {
+        notificationRepository.deleteAll();
+        outboxRepository.deleteAll();
+        borrowApplicationRepository.deleteAll();
         borrowRepository.deleteAll();
         bookRepository.deleteAll();
     }
 
     @Test
-    void borrowingBookReducesAvailableCopiesAndCreatesActiveRecord() {
+    void borrowingRequiresApprovalBeforeReducingInventoryAndCreatingRecord() {
         Book book = saveBook(2);
 
-        BorrowResponse response = borrowService.borrow(new BorrowRequest(book.getId()), "reader-a");
+        BorrowApplicationResponse application = borrowService.requestBorrow(new BorrowRequest(book.getId()), "reader-a");
+
+        assertEquals(BorrowRequestStatus.PENDING, application.status());
+        assertEquals(2, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertEquals(0, borrowRepository.count());
+        assertEquals(1, outboxRepository.findPending().size());
+
+        borrowService.approveApplication(application.id(), "admin");
+        BorrowResponse response = borrowService.findAll("reader-a", false).get(0);
 
         assertEquals(book.getId(), response.bookId());
         assertEquals("reader-a", response.borrowerName());
@@ -61,7 +83,7 @@ class BorrowServiceIntegrationTests {
     @Test
     void returningBookRestoresAvailableCopiesAndMarksRecordReturned() {
         Book book = saveBook(1);
-        BorrowResponse borrowed = borrowService.borrow(new BorrowRequest(book.getId()), "reader-a");
+        BorrowResponse borrowed = approveBorrow(book, "reader-a");
 
         BorrowResponse returned = borrowService.returnBook(borrowed.id(), "reader-a", false);
 
@@ -77,7 +99,7 @@ class BorrowServiceIntegrationTests {
 
         ResponseStatusException exception = assertThrows(
                 ResponseStatusException.class,
-                () -> borrowService.borrow(new BorrowRequest(book.getId()), "reader-a")
+                () -> approveBorrow(book, "reader-a")
         );
 
         assertEquals(CONFLICT, exception.getStatusCode());
@@ -88,7 +110,7 @@ class BorrowServiceIntegrationTests {
     @Test
     void returningAnotherReadersRecordIsForbiddenAndDoesNotChangeInventory() {
         Book book = saveBook(1);
-        BorrowResponse borrowed = borrowService.borrow(new BorrowRequest(book.getId()), "reader-a");
+        BorrowResponse borrowed = approveBorrow(book, "reader-a");
 
         ResponseStatusException exception = assertThrows(
                 ResponseStatusException.class,
@@ -103,7 +125,7 @@ class BorrowServiceIntegrationTests {
     @Test
     void returningSameRecordTwiceDoesNotIncreaseInventoryTwice() {
         Book book = saveBook(1);
-        BorrowResponse borrowed = borrowService.borrow(new BorrowRequest(book.getId()), "reader-a");
+        BorrowResponse borrowed = approveBorrow(book, "reader-a");
         borrowService.returnBook(borrowed.id(), "reader-a", false);
 
         ResponseStatusException exception = assertThrows(
@@ -163,7 +185,7 @@ class BorrowServiceIntegrationTests {
     @Test
     void readerCannotEditDueDate() {
         Book book = saveBook(1);
-        BorrowResponse borrowed = borrowService.borrow(new BorrowRequest(book.getId()), "reader-a");
+        BorrowResponse borrowed = approveBorrow(book, "reader-a");
         Instant originalDueAt = borrowRepository.findById(borrowed.id()).orElseThrow().getDueAt();
 
         ResponseStatusException exception = assertThrows(
@@ -178,7 +200,7 @@ class BorrowServiceIntegrationTests {
     @Test
     void returnedRecordCannotHaveDueDateEdited() {
         Book book = saveBook(1);
-        BorrowResponse borrowed = borrowService.borrow(new BorrowRequest(book.getId()), "reader-a");
+        BorrowResponse borrowed = approveBorrow(book, "reader-a");
         borrowService.returnBook(borrowed.id(), "reader-a", false);
 
         ResponseStatusException exception = assertThrows(
@@ -192,7 +214,7 @@ class BorrowServiceIntegrationTests {
     @Test
     void dueDateMustBeInTheFuture() {
         Book book = saveBook(1);
-        BorrowResponse borrowed = borrowService.borrow(new BorrowRequest(book.getId()), "reader-a");
+        BorrowResponse borrowed = approveBorrow(book, "reader-a");
 
         ResponseStatusException exception = assertThrows(
                 ResponseStatusException.class,
@@ -210,5 +232,11 @@ class BorrowServiceIntegrationTests {
                 new BigDecimal("39.90"),
                 availableCopies
         ));
+    }
+
+    private BorrowResponse approveBorrow(Book book, String username) {
+        BorrowApplicationResponse application = borrowService.requestBorrow(new BorrowRequest(book.getId()), username);
+        borrowService.approveApplication(application.id(), "admin");
+        return borrowService.findAll(username, false).get(0);
     }
 }

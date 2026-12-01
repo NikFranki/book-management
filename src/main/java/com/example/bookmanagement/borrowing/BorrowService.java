@@ -3,6 +3,11 @@ package com.example.bookmanagement.borrowing;
 import com.example.bookmanagement.book.Book;
 import com.example.bookmanagement.book.BookRepository;
 import com.example.bookmanagement.book.PopularBooksCache;
+import com.example.bookmanagement.notification.NotificationEvent;
+import com.example.bookmanagement.notification.NotificationService;
+import com.example.bookmanagement.notification.OutboxEvent;
+import com.example.bookmanagement.notification.OutboxRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -14,6 +19,7 @@ import java.time.Instant;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 @Service
 public class BorrowService {
@@ -23,11 +29,22 @@ public class BorrowService {
     private final BorrowRepository borrowRepository;
     private final BookRepository bookRepository;
     private final PopularBooksCache popularBooksCache;
+    private final BorrowApplicationRepository applicationRepository;
+    private final OutboxRepository outboxRepository;
+    private final NotificationService notificationService;
+    private final boolean rabbitMqEnabled;
 
-    public BorrowService(BorrowRepository borrowRepository, BookRepository bookRepository, PopularBooksCache popularBooksCache) {
+    public BorrowService(BorrowRepository borrowRepository, BookRepository bookRepository,
+                         PopularBooksCache popularBooksCache, BorrowApplicationRepository applicationRepository,
+                         OutboxRepository outboxRepository, NotificationService notificationService,
+                         @Value("${app.messaging.rabbitmq.enabled:false}") boolean rabbitMqEnabled) {
         this.borrowRepository = borrowRepository;
         this.bookRepository = bookRepository;
         this.popularBooksCache = popularBooksCache;
+        this.applicationRepository = applicationRepository;
+        this.outboxRepository = outboxRepository;
+        this.notificationService = notificationService;
+        this.rabbitMqEnabled = rabbitMqEnabled;
     }
 
     @Transactional(readOnly = true)
@@ -40,24 +57,100 @@ public class BorrowService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public List<BorrowApplicationResponse> findApplications(String username, boolean admin) {
+        return admin ? applicationRepository.findPending() : applicationRepository.findAllForReader(username);
+    }
+
+    @Transactional(readOnly = true)
+    public long countPendingApplications() {
+        return applicationRepository.countPending();
+    }
+
     @Transactional
-    public BorrowResponse borrow(BorrowRequest request, String borrowerName) {
-        Book book = bookRepository.findById(request.bookId())
+    public BorrowApplicationResponse requestBorrow(BorrowRequest request, String borrowerName) {
+        Book book = bookRepository.findByIdForUpdate(request.bookId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "图书不存在"));
+
+        if (book.getAvailableCopies() < 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "当前图书没有可借库存");
+        }
+
+        var existing = applicationRepository.findPendingForBookAndReader(book.getId(), borrowerName);
+        if (existing.isPresent()) return existing.get();
+
+        BorrowApplication application = new BorrowApplication();
+        application.setBookId(book.getId());
+        application.setBorrowerName(borrowerName);
+        application.setRequestedAt(Instant.now());
+        application.setStatus(BorrowRequestStatus.PENDING);
+        applicationRepository.insert(application);
+        publishEvent("BORROW_REQUESTED", application, book.getTitle());
+        log.info("借阅申请已提交，bookId={}, requestId={}, borrower={}", book.getId(), application.getId(), borrowerName);
+        return applicationRepository.findResponseById(application.getId()).orElseThrow();
+    }
+
+    @Transactional
+    public BorrowApplicationResponse approveApplication(Long requestId, String adminName) {
+        BorrowApplication application = findPendingApplication(requestId);
+        Book book = bookRepository.findById(application.getBookId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "图书不存在"));
 
         int inventoryUpdated = bookRepository.decrementAvailableCopiesIfAvailable(book.getId());
         if (inventoryUpdated == 0) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "当前图书没有可借库存");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "没有可借库存，补充库存后才能批准该申请");
         }
-
         book.setAvailableCopies(book.getAvailableCopies() - 1);
 
-        Instant borrowedAt = Instant.now();
-        Instant dueAt = borrowedAt.plus(Duration.ofDays(BorrowRecord.BORROW_PERIOD_DAYS));
-        BorrowRecord record = borrowRepository.save(new BorrowRecord(book, borrowerName, borrowedAt, dueAt));
+        Instant now = Instant.now();
+        Instant dueAt = now.plus(Duration.ofDays(BorrowRecord.BORROW_PERIOD_DAYS));
+        BorrowRecord record = borrowRepository.save(new BorrowRecord(book, application.getBorrowerName(), now, dueAt));
+        decideApplication(application, BorrowRequestStatus.APPROVED, now, adminName);
+        publishDecision("BORROW_APPROVED", application, book.getTitle());
         popularBooksCache.evictAfterCommit();
-        log.info("借书成功，bookId={}, borrowRecordId={}", book.getId(), record.getId());
-        return BorrowResponse.from(record);
+        log.info("借阅申请已批准，requestId={}, borrowRecordId={}", requestId, record.getId());
+        return applicationRepository.findResponseById(requestId).orElseThrow();
+    }
+
+    @Transactional
+    public BorrowApplicationResponse rejectApplication(Long requestId, String adminName) {
+        BorrowApplication application = findPendingApplication(requestId);
+        Book book = bookRepository.findById(application.getBookId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "图书不存在"));
+        decideApplication(application, BorrowRequestStatus.REJECTED, Instant.now(), adminName);
+        publishDecision("BORROW_REJECTED", application, book.getTitle());
+        log.info("借阅申请已拒绝，requestId={}, admin={}", requestId, adminName);
+        return applicationRepository.findResponseById(requestId).orElseThrow();
+    }
+
+    private BorrowApplication findPendingApplication(Long requestId) {
+        BorrowApplication application = applicationRepository.findById(requestId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "借阅申请不存在"));
+        if (application.getStatus() != BorrowRequestStatus.PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该申请已经处理");
+        }
+        return application;
+    }
+
+    private void decideApplication(BorrowApplication application, BorrowRequestStatus status, Instant at, String adminName) {
+        int updated = applicationRepository.decide(application.getId(), status, at, adminName);
+        if (updated == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该申请已被其他管理员处理");
+        }
+    }
+
+    private void publishDecision(String eventType, BorrowApplication application, String bookTitle) {
+        publishEvent(eventType, application, bookTitle);
+    }
+
+    private void publishEvent(String eventType, BorrowApplication application, String bookTitle) {
+        String eventId = UUID.randomUUID().toString();
+        NotificationEvent event = new NotificationEvent(eventId, eventType, application.getBorrowerName(), bookTitle);
+        if (!rabbitMqEnabled) {
+            notificationService.createFromEvent(event);
+            return;
+        }
+        outboxRepository.insert(new OutboxEvent(eventId, eventType, event.encode(), Instant.now()));
     }
 
     @Transactional

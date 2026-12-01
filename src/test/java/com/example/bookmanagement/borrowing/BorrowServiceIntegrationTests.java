@@ -25,6 +25,7 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:borrow-service-tests;DB_CLOSE_DELAY=-1",
+        "app.messaging.rabbitmq.enabled=false",
         "logging.file.name="
 })
 class BorrowServiceIntegrationTests {
@@ -65,7 +66,7 @@ class BorrowServiceIntegrationTests {
         assertEquals(BorrowRequestStatus.PENDING, application.status());
         assertEquals(2, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
         assertEquals(0, borrowRepository.count());
-        assertEquals(1, outboxRepository.findPending().size());
+        assertEquals(1, notificationRepository.findAllForUser("reader-a").size());
 
         borrowService.approveApplication(application.id(), "admin");
         BorrowResponse response = borrowService.findAll("reader-a", false).get(0);

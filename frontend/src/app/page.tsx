@@ -49,9 +49,11 @@ function readStoredSession(): Session | null {
 }
 
 export default function Home() {
-  const [session, setSession] = useState<Session | null>(null);
   const ready = useSyncExternalStore(subscribeToHydration, getClientHydrationSnapshot, getServerHydrationSnapshot);
-  const [view, setView] = useState<View>("books");
+  const [sessionOverride, setSession] = useState<Session | null | undefined>(undefined);
+  const session = sessionOverride === undefined ? (ready ? readStoredSession() : null) : sessionOverride;
+  const [viewOverride, setView] = useState<View | null>(null);
+  const view = viewOverride ?? (session?.roles.includes("ROLE_ADMIN") ? "dashboard" : "books");
   const [books, setBooks] = useState<BookPage | null>(null);
   const [popularBooks, setPopularBooks] = useState<PopularBook[] | null>(null);
   const [popularLoading, setPopularLoading] = useState(false);
@@ -89,13 +91,6 @@ export default function Home() {
       return matchesStatus && (!query || searchableText.includes(query));
     });
   }, [isAdmin, loanFilter, loanSearch, loans]);
-
-  useEffect(() => {
-    const savedSession = readStoredSession();
-    if (!savedSession) return;
-    setSession(savedSession);
-    if (savedSession.roles.includes("ROLE_ADMIN")) setView("dashboard");
-  }, []);
 
   const loadBooks = useCallback(async (token: string, currentPage = page, term = keyword) => {
     setBusy(true); setError("");

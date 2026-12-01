@@ -9,7 +9,6 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.cache.annotation.Cacheable;
 
 @Service
 public class BookService {
@@ -48,9 +47,8 @@ public class BookService {
     }
 
     @Transactional(readOnly = true)
-    @Cacheable(cacheNames = PopularBooksCache.CACHE_NAME, key = "'top10'")
     public java.util.List<PopularBookResponse> findPopular() {
-        return bookRepository.findPopularBooks(10);
+        return popularBooksCache.getOrLoad(() -> bookRepository.findPopularBooks(10));
     }
 
     @Transactional

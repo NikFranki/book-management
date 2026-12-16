@@ -20,7 +20,8 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - run: ./mvnw -B verify
+      - name: Run backend and Testcontainers integration tests
+        run: ./mvnw -B -Pmiddleware verify
 
   frontend:
     name: Frontend lint and build

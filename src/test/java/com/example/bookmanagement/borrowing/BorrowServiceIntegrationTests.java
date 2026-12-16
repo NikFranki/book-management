@@ -8,13 +8,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -26,6 +31,7 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:borrow-service-tests;DB_CLOSE_DELAY=-1",
         "app.messaging.rabbitmq.enabled=false",
+        "spring.cache.type=simple",
         "logging.file.name="
 })
 class BorrowServiceIntegrationTests {
@@ -47,6 +53,122 @@ class BorrowServiceIntegrationTests {
 
     @Autowired
     private OutboxRepository outboxRepository;
+
+    @Autowired
+    private BorrowApplicationController controller;
+
+    @Test
+    void repeatingPendingRequestReusesApplicationAndNotification() {
+        var request = new BorrowRequest(saveBook(1).getId());
+        var first = borrowService.requestBorrow(request, "reader-a");
+        var second = borrowService.requestBorrow(request, "reader-a");
+
+        assertEquals(first.id(), second.id());
+        assertEquals(1, borrowService.countPendingApplications());
+        assertEquals(1, notificationRepository.findAllForUser("reader-a").size());
+        assertEquals(1, bookRepository.findById(request.bookId()).orElseThrow().getAvailableCopies());
+    }
+
+    @Test
+    void readerCannotApproveOrRejectAnotherReadersApplication() {
+        var id = borrowService.requestBorrow(new BorrowRequest(saveBook(1).getId()), "reader-a").id();
+        var reader = new TestingAuthenticationToken("reader-b", null, "ROLE_USER");
+
+        assertEquals(FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> controller.approve(id, reader)).getStatusCode());
+        assertEquals(FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> controller.reject(id, reader)).getStatusCode());
+        assertEquals(1, borrowService.countPendingApplications());
+        assertEquals(0, borrowRepository.count());
+        assertTrue(controller.list(reader).isEmpty());
+    }
+
+    @Test
+    void rejectedRequestCannotBeApprovedButReaderCanApplyAgain() {
+        var request = new BorrowRequest(saveBook(1).getId());
+        var id = borrowService.requestBorrow(request, "reader-a").id();
+        borrowService.rejectApplication(id, "admin");
+
+        assertEquals(CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> borrowService.approveApplication(id, "other-admin")).getStatusCode());
+        var rejected = borrowApplicationRepository.findResponseById(id).orElseThrow();
+        assertEquals(BorrowRequestStatus.REJECTED, rejected.status());
+        assertEquals("admin", rejected.decidedBy());
+        assertEquals(0, borrowRepository.count());
+        assertEquals(1, bookRepository.findById(request.bookId()).orElseThrow().getAvailableCopies());
+        assertEquals(2, notificationRepository.findAllForUser("reader-a").size());
+        assertEquals(BorrowRequestStatus.PENDING, borrowService.requestBorrow(request, "reader-a").status());
+    }
+
+    @Test
+    void concurrentApprovalsOfSameRequestConsumeOnlyOneOfTwoCopies() throws Exception {
+        Book book = saveBook(2);
+        var id = borrowService.requestBorrow(new BorrowRequest(book.getId()), "reader-a").id();
+
+        raceApprovals(id, id);
+
+        assertEquals(1, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertEquals(1, borrowRepository.count());
+        assertEquals(0, borrowService.countPendingApplications());
+        assertEquals(2, notificationRepository.findAllForUser("reader-a").size());
+    }
+
+    @Test
+    void competingReadersOnlyOneGetsLastCopyAndOtherCanBorrowAfterReturn() throws Exception {
+        Book book = saveBook(1);
+        var request = new BorrowRequest(book.getId());
+        var start = new CyclicBarrier(2);
+        BorrowApplicationResponse first;
+        BorrowApplicationResponse second;
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return borrowService.requestBorrow(request, "reader-a");
+            });
+            var b = pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return borrowService.requestBorrow(request, "reader-b");
+            });
+            first = a.get(10, TimeUnit.SECONDS);
+            second = b.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals(2, borrowService.countPendingApplications());
+        raceApprovals(first.id(), second.id());
+
+        assertEquals(0, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+        assertEquals(1, borrowRepository.count());
+        assertEquals(1, borrowService.countPendingApplications());
+        var record = borrowService.findAll("admin", true).getFirst();
+        var waiting = record.borrowerName().equals("reader-a") ? second : first;
+        assertEquals(waiting.id(), borrowApplicationRepository.findPending().getFirst().id());
+        assertEquals(1, notificationRepository.findAllForUser(waiting.borrowerName()).size());
+
+        borrowService.returnBook(record.id(), record.borrowerName(), false);
+        assertEquals(BorrowRequestStatus.APPROVED, borrowService.approveApplication(waiting.id(), "admin").status());
+        assertEquals(0, bookRepository.findById(book.getId()).orElseThrow().getAvailableCopies());
+    }
+
+    private void raceApprovals(Long first, Long second) throws Exception {
+        var barrier = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> tryApproval(first, "admin-a", barrier));
+            var b = pool.submit(() -> tryApproval(second, "admin-b", barrier));
+            assertNotEquals(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS),
+                    "Exactly one approval should succeed and the other should conflict");
+        }
+    }
+
+    private boolean tryApproval(Long id, String admin, CyclicBarrier barrier) throws Exception {
+        barrier.await(5, TimeUnit.SECONDS);
+        try {
+            assertEquals(BorrowRequestStatus.APPROVED, borrowService.approveApplication(id, admin).status());
+            return true;
+        } catch (ResponseStatusException exception) {
+            assertEquals(CONFLICT, exception.getStatusCode());
+            return false;
+        }
+    }
+
 
     @BeforeEach
     void clearBorrowingData() {
